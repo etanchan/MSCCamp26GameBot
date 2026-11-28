@@ -1,8 +1,8 @@
 """
 services/ai_news.py – Event-driven AI news generation and broadcasting service.
 
-Triggered immediately upon upgrades, renames, steals, or group creations.
-Prompts Google Gemini 3.1 Flash-Lite to generate creative bulletins and
+Triggered immediately upon upgrades, renames, or group creations.
+Prompts Google Gemini 4 Hydrogen to generate creative bulletins and
 broadcasts them directly to all active Telegram chat sessions in the background.
 """
 from __future__ import annotations
@@ -23,16 +23,26 @@ logger = logging.getLogger(__name__)
 async def generate_gemini_news(prompt: str) -> str:
     """
     Sends a prompt to the Google Gemini API using aiohttp and returns the generated text.
-    Uses the configured Gemini model (defaults to gemini-3.1-flash-lite) and API key.
+    Uses the configured Gemini model (defaults to gemini-4-hydrogen) and API key.
     """
     api_key = settings.GEMINI_API_KEY
     model = settings.GEMINI_MODEL
+    thinking_level = settings.GEMINI_THINKING_LEVEL.strip().lower()
 
     if not api_key:
         logger.warning("GEMINI_API_KEY is not set. Skipping AI news generation.")
         return "📻 *Static on the radio...* The church broadcast system has no power (GEMINI_API_KEY is missing)."
 
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    generation_config: dict = {
+        "temperature": 0.8,
+        "maxOutputTokens": 4096,
+    }
+    if thinking_level:
+        generation_config["thinkingConfig"] = {
+            "thinkingLevel": thinking_level,
+        }
+
     payload = {
         "contents": [
             {
@@ -41,10 +51,7 @@ async def generate_gemini_news(prompt: str) -> str:
                 ]
             }
         ],
-        "generationConfig": {
-            "temperature": 0.8,
-            "maxOutputTokens": 250,
-        }
+        "generationConfig": generation_config,
     }
 
     try:
@@ -53,8 +60,15 @@ async def generate_gemini_news(prompt: str) -> str:
                 if response.status == 200:
                     data = await response.json()
                     try:
-                        text = data["candidates"][0]["content"]["parts"][0]["text"]
-                        return text.strip()
+                        parts = data["candidates"][0]["content"]["parts"]
+                        text_parts = [
+                            p["text"]
+                            for p in parts
+                            if isinstance(p, dict) and "text" in p and not p.get("thought")
+                        ]
+                        if not text_parts:
+                            raise KeyError("No non-thought text parts in Gemini response")
+                        return "\n".join(text_parts).strip()
                     except (KeyError, IndexError) as exc:
                         logger.error("Failed to parse Gemini response payload: %s. Response: %s", exc, data)
                         return "📻 *Static...* (AI broadcast received but unintelligible)."
@@ -103,7 +117,7 @@ def build_news_prompt(event_type: str, details: dict, standings: list[str], hist
         "Writing Style & Tone Rules:\n"
         "1. Open the event summary dynamically with a diverse, creative, and engaging opening hook. Do NOT always start with the same word or use repetitive rumor/gossip cliches.\n"
         "2. Make clever, safe, and humorous wordplay or puns based on the group's name, depending on their performance or leaderboard standing (e.g., if a group named 'United' is winning, write 'they truly are united!', but if they are losing, write 'are they really united?').\n"
-        "3. Look closely at the RECENT GAME HISTORY section to notice patterns, streaks, or repeating actions (e.g., a group doing multiple upgrades in a row, or stealing repeatedly from the same rival) and reference these rivalries or momentum hilariously in your commentary.\n"
+        "3. Look closely at the RECENT GAME HISTORY section to notice patterns, streaks, or repeating actions (e.g., a group doing multiple upgrades in a row) and reference these rivalries or momentum hilariously in your commentary.\n"
         "4. Do NOT use any em-dashes (—) or colons (:) in the entire output.\n"
         "5. Use raw digits for all numbers, populations, and level numbers (e.g., write 'Level 2' instead of 'rank two' or 'two', and '52' instead of 'fifty two' or 'fifty-two'). Do NOT spell out numbers as words.\n"
         "6. Whenever referring to any specific group names in the event or standings, always bold them using HTML tags (e.g., write '<b>Group 1</b>' or '<b>good church</b>').\n"
@@ -125,12 +139,9 @@ def build_news_prompt(event_type: str, details: dict, standings: list[str], hist
             f"Their population increased: {int(details['old_population'])} -> {int(details['new_population'])}."
         )
     elif event_type == "church_upgrade":
-        steal_info = ""
-        if details.get("theft_applied"):
-            steal_info = f" They also successfully stole {int(details['stolen_amount'])} congregation members from Group '{details['target_name']}'!"
         event_desc = (
             f"Group '{details['group_name']}' completed a massive Church Upgrade to Level {details['level_number']} "
-            f"({details['tier_name']})! Their population capacity expands. Population: {int(details['old_population'])} -> {int(details['new_population'])}.{steal_info}"
+            f"({details['tier_name']})! Their population capacity expands. Population: {int(details['old_population'])} -> {int(details['new_population'])}."
         )
     elif event_type == "rename":
         event_desc = (
@@ -273,7 +284,7 @@ def build_emergency_message(event_type: str, details: dict, remaining_minutes: i
             f"They are expected to strike soon. Any church that hasn't strengthened their ministries to a <b>total development score</b> cutoff of <b>{details.get('cutoff', 0)}</b> could lose up to {details.get('penalty', 300)} congregation members!\n\n"
             f"ℹ️ <b>What is your Total Development Score?</b>\n"
             f"It is the sum of your <b>Church Level</b> + <b>all completed Ministry Levels</b> (e.g. Social Media, Worship, Sound, etc.).\n\n"
-            f"👉 You can check your group's current score and individual ministry levels inside your <b>⛪ My Church</b> tab on the keyboard!\n\n"
+            f"👉 You can check your church tier and individual ministry levels inside your <b>⛪ My Church</b> tab on the keyboard!\n\n"
             f"{timer_str}"
         )
     elif event_type == "corruption_start":
@@ -431,7 +442,7 @@ async def trigger_event_broadcast(event_type: str, details: dict) -> None:
                 standings.append(f"{idx + 1}. {g.name} ({int(g.population)} members)")
 
             # Recent History: Last 5 standard completions
-            from app.models import GroupStationProgress, StealRecord, StationLevel, Station
+            from app.models import GroupStationProgress, StationLevel
             from sqlalchemy.orm import selectinload
 
             progress_stmt = (
@@ -445,36 +456,11 @@ async def trigger_event_broadcast(event_type: str, details: dict) -> None:
             )
             progress_records = (await session.execute(progress_stmt)).scalars().all()
 
-            # Recent History: Last 5 steals
-            steal_stmt = (
-                select(StealRecord)
-                .options(
-                    selectinload(StealRecord.stealer_group),
-                    selectinload(StealRecord.target_group)
-                )
-                .order_by(StealRecord.created_at.desc())
-                .limit(5)
-            )
-            steal_records = (await session.execute(steal_stmt)).scalars().all()
-
-            # Compile history events
-            history_events = []
-            for p in progress_records:
-                history_events.append({
-                    "time": p.completed_at,
-                    "desc": f"Group '{p.group.name if p.group else 'Unknown Group'}' upgraded '{p.station_level.station.name if p.station_level and p.station_level.station else 'Unknown Station'}' to Level {p.station_level.level_number if p.station_level else 0}."
-                })
-            for s in steal_records:
-                history_events.append({
-                    "time": s.created_at,
-                    "desc": f"Group '{s.stealer_group.name if s.stealer_group else 'Unknown Group'}' upgraded their Church and stole {int(s.amount)} members from Group '{s.target_group.name if s.target_group else 'Unknown Group'}'."
-                })
-
-            # Sort combined history chronologically (oldest to newest)
-            history_events.sort(key=lambda x: x["time"], reverse=True)
-            recent_history = history_events[:5]
-            recent_history.reverse()
-            history_logs = [f"- {item['desc']}" for item in recent_history]
+            # Build chronological history (oldest to newest)
+            history_logs = [
+                f"- Group '{p.group.name if p.group else 'Unknown Group'}' upgraded '{p.station_level.station.name if p.station_level and p.station_level.station else 'Unknown Station'}' to Level {p.station_level.level_number if p.station_level else 0}."
+                for p in reversed(progress_records)
+            ]
 
         # 2. Build prompt
         import random

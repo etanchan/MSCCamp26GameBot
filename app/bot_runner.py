@@ -10,7 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
-from app.bot.handlers import common, journey, leader, prerequisites, church, corruption
+from app.bot.handlers import church, church_quiz, common, leader, station_scan
 from app.config import settings
 
 
@@ -25,14 +25,13 @@ def create_dispatcher() -> Dispatcher:
     dp = Dispatcher()
 
     # Register routers – ORDER MATTERS for overlapping filters.
-    # common must come before leader so the catch-all text handler in
-    # leader.py only fires when no named button matches.
+    # leader must come LAST because its catch-all F.text handler only
+    # fires when no named command, button, or web_app_data matches.
     dp.include_router(common.router)
     dp.include_router(church.router)
-    dp.include_router(journey.router)
-    dp.include_router(prerequisites.router)
+    dp.include_router(station_scan.router)
+    dp.include_router(church_quiz.router)
     dp.include_router(leader.router)
-    dp.include_router(corruption.router)
 
     return dp
 

@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
 
 from app.database import init_db
-from app.routers import admin, public
+from app.routers import admin
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -24,36 +25,8 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Add CORS Middleware to support React frontend queries
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-import os
-from fastapi.staticfiles import StaticFiles
-
 # Register routers
 app.include_router(admin.router)
-app.include_router(public.router)
-
-# Serve built static frontend files at root "/"
-# Check app/static (for Docker multi-stage build copy) or frontend/dist (for local development)
-static_path = os.path.join(os.path.dirname(__file__), "static")
-local_dist_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "frontend", "dist")
-
-if os.path.exists(static_path):
-    app.mount("/", StaticFiles(directory=static_path, html=True), name="static")
-    logger.info("Serving frontend static files from: %s", static_path)
-elif os.path.exists(local_dist_path):
-    app.mount("/", StaticFiles(directory=local_dist_path, html=True), name="static")
-    logger.info("Serving frontend static files from: %s", local_dist_path)
-else:
-    logger.warning("No frontend static assets folder found. Root path '/' will not serve frontend.")
-
 
 
 @app.on_event("startup")
@@ -83,8 +56,19 @@ async def on_startup() -> None:
     logger.info("Telegram bot polling started.")
 
 
-
-
 @app.get("/", tags=["health"])
 async def health_check() -> dict:
     return {"status": "ok", "service": "church-game"}
+
+
+_SCANNER_PATH = Path(__file__).resolve().parent / "static" / "scanner.html"
+
+
+@app.get("/scanner", response_class=HTMLResponse, tags=["webapp"])
+async def qr_scanner_page() -> HTMLResponse:
+    """Serve the Telegram Mini App native QR scanner page."""
+    html = _SCANNER_PATH.read_text(encoding="utf-8")
+    return HTMLResponse(
+        content=html,
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )

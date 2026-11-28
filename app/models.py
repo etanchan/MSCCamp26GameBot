@@ -40,7 +40,6 @@ class Group(Base):
     name = Column(String(100), unique=True, nullable=False)
     population = Column(Float, nullable=False, default=10)
     church_level = Column(Integer, nullable=False, default=0)
-    steal_charges = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     # relationships
@@ -188,30 +187,6 @@ class GroupStationProgress(Base):
         )
 
 
-# ---------------------------------------------------------------------------
-# Stealing records
-# ---------------------------------------------------------------------------
-
-class StealRecord(Base):
-    __tablename__ = "steal_records"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    stealer_group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)
-    target_group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)
-    amount = Column(Integer, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-    recorded_by = Column(String(100), nullable=True)
-
-    stealer_group = relationship("Group", foreign_keys=[stealer_group_id])
-    target_group = relationship("Group", foreign_keys=[target_group_id])
-
-    def __repr__(self) -> str:
-        return (
-            f"<StealRecord id={self.id} stealer={self.stealer_group_id} "
-            f"target={self.target_group_id} amount={self.amount}>"
-        )
-
-
 class GroupHintPurchase(Base):
     __tablename__ = "group_hint_purchases"
 
@@ -328,77 +303,31 @@ class GroupQuizState(Base):
         )
 
 
-# ---------------------------------------------------------------------------
-# Ice Breaker pre-game
-# ---------------------------------------------------------------------------
+class GroupUpgradeQuizState(Base):
+    """Tracks each group's per-question progress through a Church Upgrade quiz."""
 
-PLACEMENT_POINTS: dict[int, int] = {
-    1: 500,
-    2: 400,
-    3: 300,
-    4: 200,
-    5: 100,
-}
-"""Points awarded per placement in a ranking-style ice breaker mini-game."""
-
-# Scoring types
-SCORING_RANKING = "ranking"       # Top 5 get 500/400/300/200/100
-SCORING_SINGLE  = "single"        # 1 winner gets 500
-SCORING_POINTS  = "points"        # Admin inputs custom points per group directly
-
-
-class IceBreakerGame(Base):
-    """One mini-game from the ice breaker day."""
-
-    __tablename__ = "icebreaker_games"
+    __tablename__ = "group_upgrade_quiz_state"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    name = Column(String(200), nullable=False, unique=True)
-
-    # How scores are determined:
-    #   "ranking" – top 5 ranked; standard 500/400/300/200/100
-    #   "single"  – 1 winner; 500 pts to that group only
-    #   "points"  – admin enters points per group directly (e.g. 100 per correct answer)
-    scoring_type = Column(String(20), nullable=False, default=SCORING_RANKING)
-
-    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
-
-    results = relationship(
-        "IceBreakerResult",
-        back_populates="game",
-        cascade="all, delete-orphan",
-        order_by="IceBreakerResult.points.desc()",
-    )
-
-    def __repr__(self) -> str:
-        return f"<IceBreakerGame id={self.id} name={self.name!r} type={self.scoring_type!r}>"
-
-
-class IceBreakerResult(Base):
-    """Score record for one group in one ice breaker game."""
-
-    __tablename__ = "icebreaker_results"
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    game_id = Column(Integer, ForeignKey("icebreaker_games.id"), nullable=False)
     group_id = Column(Integer, ForeignKey("groups.id"), nullable=False)
-    # For ranking/single games: 1 = 1st, 2 = 2nd, … 5 = 5th.
-    # For direct-points games: NULL (placement derived from points at query time).
-    placement = Column(Integer, nullable=True)
-    # Points this group earned in this game.
-    points = Column(Integer, nullable=False)
+    station_level_id = Column(Integer, ForeignKey("station_levels.id"), nullable=False)
+    level_number = Column(Integer, nullable=False)  # 1, 2, or 3
+    current_question_index = Column(Integer, nullable=False, default=0)
+    correct_count = Column(Integer, nullable=False, default=0)
+    wrong_count = Column(Integer, nullable=False, default=0)
+    completed = Column(Boolean, nullable=False, default=False)
+    started_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
     __table_args__ = (
-        UniqueConstraint(
-            "game_id", "group_id", name="uq_icebreaker_game_group"
-        ),
+        UniqueConstraint("group_id", "station_level_id", name="uq_group_upgrade_quiz"),
     )
 
-    game = relationship("IceBreakerGame", back_populates="results")
     group = relationship("Group", foreign_keys=[group_id])
+    station_level = relationship("StationLevel", foreign_keys=[station_level_id])
 
     def __repr__(self) -> str:
         return (
-            f"<IceBreakerResult game={self.game_id} group={self.group_id}"
-            f" placement={self.placement} pts={self.points}>"
+            f"<GroupUpgradeQuizState group={self.group_id} level={self.level_number}"
+            f" q={self.current_question_index} correct={self.correct_count}"
+            f" wrong={self.wrong_count} done={self.completed}>"
         )

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from app.services import game_logic
-from app.models import Group, StationLevel, Station, StealRecord
+from app.models import Group, StationLevel, Station
 
 async def run_tests():
     print("🧪 Running Calibration Calibration Tests...")
@@ -22,17 +22,16 @@ async def run_tests():
     print("✅ Test 1 Passed!")
     print("-" * 60)
 
-    # Test 2: Stealing Calculations and Safety Net
-    print("Test 2: Verifying Church Theft Calculations...")
-    
+    # Test 2: Church Upgrade (population unchanged)
+    print("Test 2: Verifying Church Upgrade Calculations...")
+
     # Mock database session
     mock_db = AsyncMock()
-    
-    # Setup group models
-    stealer = Group(id=1, name="Stealer", population=100.0, church_level=0)
-    victim = Group(id=2, name="Victim", population=100.0, church_level=2)  # Steal regardless of level
-    
-    # We will test apply_level_upgrade on a Church Upgrade level 1 (Family Church)
+
+    # Setup group model
+    test_church_group = Group(id=1, name="Church Group", population=100.0, church_level=0)
+
+    # Test apply_level_upgrade on Church Upgrade level 1 (Family Church)
     target_level = StationLevel(
         id=101,
         station_id=9,
@@ -40,7 +39,7 @@ async def run_tests():
         reward_multiplier=1.0,
         station=Station(name="Church Upgrade")
     )
-    
+
     class MockResult:
         def __init__(self, data):
             self._data = data
@@ -53,81 +52,30 @@ async def run_tests():
         def scalar_one_or_none(self):
             return self._data[0] if self._data else None
 
-    # We patch game_logic helpers
     with patch("app.services.game_logic._completed_level_ids", return_value=set()), \
          patch("app.services.game_logic._all_levels", return_value=[target_level]), \
          patch("app.services.game_logic._resolve_implicit_prereqs", return_value=[]), \
          patch("app.services.game_logic.get_group_church_bonus", return_value=0.10), \
          patch("app.services.game_logic.trigger_eligibility_check") as mock_trigger:
-        
-        # We need mock_db.execute to return the correct models sequentially
-        # query 1: Group (stealer) -> return stealer
-        # query 2: Group (victim) -> return victim
+
         mock_db.execute.side_effect = [
-            MockResult([stealer]), # select Group stealer
-            MockResult([victim]),  # select Group victim
+            MockResult([test_church_group]),
         ]
-        
-        # Perform upgrade & theft
+
         result = await game_logic.apply_level_upgrade(
             mock_db,
             group_id=1,
             station_level_id=101,
             recorded_by="test_user",
-            steal_target_group_id=2
         )
-        
-        # Verify stolen amount is exactly 10% (10% of 100 = 10)
-        assert result["stolen_amount"] == 10, f"Expected 10 stolen, got {result['stolen_amount']}"
-        assert victim.population == 90, f"Expected victim left with 90, got {victim.population}"
-        assert result["new_population"] == 110, f"Expected stealer new population 110, got {result['new_population']}"
-        assert result["theft_applied"] is True
-        print("✅ 10% Steal Calculation Verified!")
 
-        # Verify safety net
-        # Victim population = 15. 10% is 1.5 -> round to 2. Safety net limit is target - 10 = 5. Round(min(1.5, 5.0)) = 2.
-        stealer.population = 100.0
-        stealer.church_level = 0
-        victim.population = 15.0
-        
-        mock_db.execute.side_effect = [
-            MockResult([stealer]),
-            MockResult([victim]),
-        ]
-        
-        result_safety = await game_logic.apply_level_upgrade(
-            mock_db,
-            group_id=1,
-            station_level_id=101,
-            recorded_by="test_user",
-            steal_target_group_id=2
-        )
-        
-        assert result_safety["stolen_amount"] == 2, f"Expected 2 stolen, got {result_safety['stolen_amount']}"
-        assert victim.population == 13, f"Expected victim left with 13, got {victim.population}"
-        
-        # Victim population = 10. 10% is 1. Max stolen = 0. round(min(1.0, 0.0)) = 0.
-        stealer.population = 100.0
-        stealer.church_level = 0
-        victim.population = 10.0
-        
-        mock_db.execute.side_effect = [
-            MockResult([stealer]),
-            MockResult([victim]),
-        ]
-        
-        result_safety_strict = await game_logic.apply_level_upgrade(
-            mock_db,
-            group_id=1,
-            station_level_id=101,
-            recorded_by="test_user",
-            steal_target_group_id=2
-        )
-        
-        assert result_safety_strict["stolen_amount"] == 0, f"Expected 0 stolen, got {result_safety_strict['stolen_amount']}"
-        assert victim.population == 10, f"Expected victim left with 10, got {victim.population}"
-        
-        print("✅ Safety Net (10-member limit) Verified!")
+        assert test_church_group.church_level == 1, f"Expected church_level 1, got {test_church_group.church_level}"
+        assert result["church_upgraded"] is True
+        assert result["max_occupancy"] == 500, f"Expected max_occupancy 500, got {result['max_occupancy']}"
+        assert result["new_population"] == 100, f"Expected population unchanged at 100, got {result['new_population']}"
+        assert test_church_group.population == 100
+        mock_trigger.assert_called_once()
+        print("✅ Church Upgrade Verified!")
     print("✅ Test 2 Passed!")
     print("-" * 60)
 

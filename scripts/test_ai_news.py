@@ -30,7 +30,7 @@ async def test_event_driven_news_flow():
     print("📁 Initialising database connection...")
     await init_db()
 
-    print(f"🤖 Configuration - Model: {settings.GEMINI_MODEL}")
+    print(f"🤖 Configuration - Model: {settings.GEMINI_MODEL} (thinking: {settings.GEMINI_THINKING_LEVEL or 'default'})")
 
     # 1. Fetch standings and history
     print("🔍 Fetching current leaderboard standings and recent history...")
@@ -44,7 +44,7 @@ async def test_event_driven_news_flow():
             standings.append(f"{idx + 1}. {g.name} ({int(g.population)} members)")
 
         # History
-        from app.models import GroupStationProgress, StealRecord, StationLevel, Station
+        from app.models import GroupStationProgress, StationLevel
         from sqlalchemy.orm import selectinload
 
         progress_stmt = (
@@ -58,33 +58,10 @@ async def test_event_driven_news_flow():
         )
         progress_records = (await session.execute(progress_stmt)).scalars().all()
 
-        steal_stmt = (
-            select(StealRecord)
-            .options(
-                selectinload(StealRecord.stealer_group),
-                selectinload(StealRecord.target_group)
-            )
-            .order_by(StealRecord.created_at.desc())
-            .limit(5)
-        )
-        steal_records = (await session.execute(steal_stmt)).scalars().all()
-
-        history_events = []
-        for p in progress_records:
-            history_events.append({
-                "time": p.completed_at,
-                "desc": f"Group '{p.group.name if p.group else 'Unknown Group'}' upgraded '{p.station_level.station.name if p.station_level and p.station_level.station else 'Unknown Station'}' to Level {p.station_level.level_number if p.station_level else 0}."
-            })
-        for s in steal_records:
-            history_events.append({
-                "time": s.created_at,
-                "desc": f"Group '{s.stealer_group.name if s.stealer_group else 'Unknown Group'}' upgraded their Church and stole {int(s.amount)} members from Group '{s.target_group.name if s.target_group else 'Unknown Group'}'."
-            })
-
-        history_events.sort(key=lambda x: x["time"], reverse=True)
-        recent_history = history_events[:5]
-        recent_history.reverse()
-        history_logs = [f"- {item['desc']}" for item in recent_history]
+        history_logs = [
+            f"- Group '{p.group.name if p.group else 'Unknown Group'}' upgraded '{p.station_level.station.name if p.station_level and p.station_level.station else 'Unknown Station'}' to Level {p.station_level.level_number if p.station_level else 0}."
+            for p in reversed(progress_records)
+        ]
 
     print(f"\nLeaderboard Standings:")
     for std in standings:
@@ -101,7 +78,7 @@ async def test_event_driven_news_flow():
         history_logs = [
             "- Group 'Group 2' upgraded standard station 'Prayer Room' to Level 1.",
             "- Group 'Group 1' upgraded standard station 'AV Equipment' to Level 1.",
-            "- Group 'Group 'Group 1' completed a massive Church Upgrade and stole 15 members from Group 'Group 2'!"
+            "- Group 'Group 1' completed a massive Church Upgrade to Level 1 (Family Church)!"
         ]
         for hist in history_logs:
             print(hist)

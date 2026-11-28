@@ -1,6 +1,6 @@
 """
-scripts/seed.py – populate the database with the 8 stations, their 3 levels,
-prerequisite edges, and 14 groups.
+scripts/seed.py – populate the database with the 9 stations, their 3 levels,
+prerequisite edges, and 12 groups.
 
 Run from the project root:
   python -m scripts.seed
@@ -93,7 +93,7 @@ HINTS: dict[str, list[str]] = {
 # Groups
 # ---------------------------------------------------------------------------
 
-GROUPS: list[str] = [f"Group {i}" for i in range(1, 15)]  # Group 1 … Group 14
+GROUPS: list[str] = [f"Group {i}" for i in range(1, 13)]  # Group 1 … Group 12
 
 # ---------------------------------------------------------------------------
 # Prerequisite edges
@@ -237,46 +237,10 @@ async def seed(db: AsyncSession) -> None:
         ("corruption_active", False, None, None),
         ("corruption_duration", None, None, None),
         ("corruption_started_at", None, None, None),
-        # Game mode: starts as 'icebreaker' (ice breaker day) and is switched
-        # to 'nightgame' by the admin via scripts/icebreaker.sh before night games.
-        ("game_mode", None, None, "icebreaker"),
     ]:
         res = await db.execute(select(GlobalState).where(GlobalState.key == key))
         if not res.scalar_one_or_none():
             db.add(GlobalState(key=key, value_bool=val_bool, value_int=val_int, value_str=val_str))
-
-    # ------------------------------------------------------------------
-    # Pre-seed Ice Breaker Games
-    # ------------------------------------------------------------------
-    from app.models import IceBreakerGame
-    from sqlalchemy import delete
-    
-    # Cleanup old Taste So Good if it exists
-    await db.execute(delete(IceBreakerGame).where(IceBreakerGame.name == "Taste So Good"))
-
-    ice_breaker_games = [
-        ("Longest Pinky", "ranking"),
-        ("Biggest Forehead", "ranking"),
-        ("Chubby Bunny (Mouth Volume)", "points"),
-        ("Most 6/7", "ranking"),
-        ("Closest Weight", "ranking"),
-        ("Furthest Throw", "single"),
-        ("Blind Karaoke", "points"),
-        ("Chemistry Competition", "points"),
-        ("Scratch My Back", "points"),
-        ("Taste So Good - Drinker", "points"),
-        ("Taste So Good - Guesser", "points"),
-    ]
-    for name, s_type in ice_breaker_games:
-        res_game = await db.execute(select(IceBreakerGame).where(IceBreakerGame.name == name))
-        existing_game = res_game.scalar_one_or_none()
-        if not existing_game:
-            db.add(IceBreakerGame(name=name, scoring_type=s_type))
-            print(f"  ✚  Pre-seeded Ice Breaker Game: {name} ({s_type})")
-        else:
-            if existing_game.scoring_type != s_type:
-                existing_game.scoring_type = s_type
-                print(f"  ⚡ Updated Ice Breaker Game: {name} type to {s_type}")
 
     await db.commit()
 

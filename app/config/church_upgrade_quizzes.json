@@ -1,0 +1,158 @@
+{
+  "1": [
+    {
+      "question": "Q1 (Level 1 — Family Church): Placeholder — Who is the head of the church according to Ephesians 5:23?",
+      "options": {
+        "A": "Peter",
+        "B": "Christ",
+        "C": "Paul",
+        "D": "Moses"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q2 (Level 1 — Family Church): Placeholder — How many books are in the New Testament?",
+      "options": {
+        "A": "24",
+        "B": "27",
+        "C": "39",
+        "D": "66"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q3 (Level 1 — Family Church): Placeholder — Where were the disciples first called Christians (Acts 11:26)?",
+      "options": {
+        "A": "Jerusalem",
+        "B": "Corinth",
+        "C": "Antioch",
+        "D": "Rome"
+      },
+      "answer": "C"
+    },
+    {
+      "question": "Q4 (Level 1 — Family Church): Placeholder — In the parable of the mustard seed, what does the tiny seed grow into?",
+      "options": {
+        "A": "A vineyard",
+        "B": "A great tree",
+        "C": "A cedar forest",
+        "D": "A wheat field"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q5 (Level 1 — Family Church): Placeholder — What did the early believers devote themselves to in Acts 2:42?",
+      "options": {
+        "A": "Building stone temples",
+        "B": "The apostles' teaching, fellowship, breaking of bread, and prayer",
+        "C": "Travelling only to Egypt",
+        "D": "Collecting taxes"
+      },
+      "answer": "B"
+    }
+  ],
+  "2": [
+    {
+      "question": "Q1 (Level 2 — Mega Church): Placeholder — Which feast marked the outpouring of the Holy Spirit in Acts 2?",
+      "options": {
+        "A": "Passover",
+        "B": "Pentecost",
+        "C": "Tabernacles",
+        "D": "Purim"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q2 (Level 2 — Mega Church): Placeholder — Roughly how many people were added to the church on the day of Pentecost?",
+      "options": {
+        "A": "120",
+        "B": "500",
+        "C": "3,000",
+        "D": "10,000"
+      },
+      "answer": "C"
+    },
+    {
+      "question": "Q3 (Level 2 — Mega Church): Placeholder — Who were appointed in Acts 6 to serve tables so the apostles could focus on prayer and the word?",
+      "options": {
+        "A": "Twelve scribes",
+        "B": "Seven men full of the Spirit and wisdom",
+        "C": "Three elders from Galilee",
+        "D": "Roman centurions"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q4 (Level 2 — Mega Church): Placeholder — On which road did Saul encounter the risen Jesus?",
+      "options": {
+        "A": "The road to Jericho",
+        "B": "The road to Emmaus",
+        "C": "The road to Damascus",
+        "D": "The road to Nazareth"
+      },
+      "answer": "C"
+    },
+    {
+      "question": "Q5 (Level 2 — Mega Church): Placeholder — What does 1 Corinthians 12 compare the church to?",
+      "options": {
+        "A": "One body with many parts",
+        "B": "A ship without a rudder",
+        "C": "A tower of bricks",
+        "D": "An army of angels"
+      },
+      "answer": "A"
+    }
+  ],
+  "3": [
+    {
+      "question": "Q1 (Level 3 — Giga Church): Placeholder — In Revelation 2–3, how many churches in Asia Minor received letters?",
+      "options": {
+        "A": "Three",
+        "B": "Five",
+        "C": "Seven",
+        "D": "Twelve"
+      },
+      "answer": "C"
+    },
+    {
+      "question": "Q2 (Level 3 — Giga Church): Placeholder — Which couple hosted a church in their house and risked their lives for Paul (Romans 16:3–5)?",
+      "options": {
+        "A": "Ananias and Sapphira",
+        "B": "Priscilla and Aquila",
+        "C": "Zechariah and Elizabeth",
+        "D": "Mary and Martha"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q3 (Level 3 — Giga Church): Placeholder — Which early church was praised in 1 Thessalonians as a model to all believers in Macedonia and Achaia?",
+      "options": {
+        "A": "Thessalonica",
+        "B": "Laodicea",
+        "C": "Sardis",
+        "D": "Pergamum"
+      },
+      "answer": "A"
+    },
+    {
+      "question": "Q4 (Level 3 — Giga Church): Placeholder — In Ephesians 4:11–12, why are leaders given to the church?",
+      "options": {
+        "A": "To collect silver for Rome",
+        "B": "To equip God's people for works of service and build up the body of Christ",
+        "C": "To replace local worship",
+        "D": "To write new Gospels"
+      },
+      "answer": "B"
+    },
+    {
+      "question": "Q5 (Level 3 — Giga Church): Placeholder — What great multitude appears before the throne in Revelation 7:9?",
+      "options": {
+        "A": "Only the twelve tribes",
+        "B": "A great multitude from every nation, tribe, people, and language",
+        "C": "Only leaders and elders",
+        "D": "Twelve thousand prophets"
+      },
+      "answer": "B"
+    }
+  ]
+}

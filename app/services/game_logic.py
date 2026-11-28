@@ -6,6 +6,7 @@ the bot (which creates its own sessions) and FastAPI route handlers.
 """
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Any
 
@@ -18,7 +19,6 @@ from app.models import (
     GroupStationProgress,
     StationLevel,
     StationLevelPrerequisite,
-    StealRecord,
     GroupHintPurchase,
     Station,
 )
@@ -29,10 +29,10 @@ from app.models import (
 # ---------------------------------------------------------------------------
 
 CHURCH_TIERS = {
-    0: {"name": "Home Church", "max_occupancy": 50, "bonus": 0.0, "min_population": 0, "steal_amount": 0},
-    1: {"name": "Family Church", "max_occupancy": 500, "bonus": 0.10, "min_population": 14, "steal_amount": 0},
-    2: {"name": "Mega Church", "max_occupancy": 10000, "bonus": 0.20, "min_population": 150, "steal_amount": 0},
-    3: {"name": "Giga Church", "max_occupancy": 10000000, "bonus": 0.30, "min_population": 1000, "steal_amount": 0},
+    0: {"name": "Home Church", "max_occupancy": 50, "bonus": 0.0, "min_population": 0},
+    1: {"name": "Family Church", "max_occupancy": 500, "bonus": 0.10, "min_population": 14},
+    2: {"name": "Mega Church", "max_occupancy": 10000, "bonus": 0.20, "min_population": 150},
+    3: {"name": "Giga Church", "max_occupancy": 10000000, "bonus": 0.30, "min_population": 1000},
 }
 
 CHURCH_HINTS = {
@@ -97,8 +97,20 @@ def get_church_min_pop(level: int) -> int:
     return CHURCH_TIERS.get(level, CHURCH_TIERS[3])["min_population"]
 
 
-def get_church_steal_amount(level: int) -> int:
-    return CHURCH_TIERS.get(level, CHURCH_TIERS[3])["steal_amount"]
+# ---------------------------------------------------------------------------
+# Per-group concurrency lock
+# ---------------------------------------------------------------------------
+
+_group_locks: dict[int, asyncio.Lock] = {}
+
+
+def get_group_lock(group_id: int) -> asyncio.Lock:
+    """Return a per-group asyncio.Lock to serialize station/quiz mutations."""
+    lock = _group_locks.get(group_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _group_locks[group_id] = lock
+    return lock
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +278,7 @@ async def apply_level_upgrade(
     group_id: int,
     station_level_id: int,
     recorded_by: str | None = None,
-    steal_target_group_id: int | None = None,
+    skip_min_pop_check: bool = False,
 ) -> dict[str, Any]:
     """
     Apply a level upgrade for a group.
@@ -275,7 +287,6 @@ async def apply_level_upgrade(
     - The level is already completed.
     - Prerequisites are not satisfied.
     - Church Upgrade: group's current population is below minimum requirements.
-    - Church Upgrade: selected theft target's level is not exactly equal to stealer's old level.
 
     Returns a dict with upgrade details.
     """
@@ -315,68 +326,17 @@ async def apply_level_upgrade(
 
         # Prerequisite minimum population check
         min_pop = get_church_min_pop(new_church_level)
-        if old_population < min_pop:
+        if not skip_min_pop_check and old_population < min_pop:
             raise ValueError(
                 f"❌ Your group needs at least {min_pop} congregation members to upgrade to a {get_church_tier_name(new_church_level)}! "
                 f"Current population: {int(old_population):,}."
             )
 
-        stolen_amount = 0
-        actual_gained = 0
-        target_name = None
-        target_old_pop = 0
-        target_new_pop = 0
-        theft_applied = False
-
-        if steal_target_group_id is not None:
-            target_res = await db.execute(select(Group).where(Group.id == steal_target_group_id))
-            target_group = target_res.scalar_one_or_none()
-            if target_group is None:
-                raise ValueError("Selected theft target group not found.")
-
-            # Calculate 10% of target group's population
-            calculated_steal = target_group.population * 0.10
-
-            # Victim cannot go below 10 members safety net
-            max_stolen = max(0.0, target_group.population - 10.0)
-            stolen_amount = round(min(float(calculated_steal), max_stolen))
-
-            if stolen_amount > 0:
-                target_name = target_group.name
-                target_old_pop = target_group.population
-                
-                # Deduct from target
-                target_group.population = max(10.0, target_group.population - stolen_amount)
-                target_new_pop = target_group.population
-
-                # Stealer temporary population (will be capped below by new occupancy limit)
-                # Group current population remains old_population for calculation of actual gained members.
-                old_population_post_steal = old_population + stolen_amount
-                
-                record = StealRecord(
-                    stealer_group_id=group_id,
-                    target_group_id=steal_target_group_id,
-                    amount=stolen_amount,
-                    created_at=datetime.utcnow(),
-                    recorded_by=recorded_by,
-                )
-                db.add(record)
-                theft_applied = True
-            else:
-                old_population_post_steal = old_population
-        else:
-            old_population_post_steal = old_population
-
         group.church_level = new_church_level
 
         # Max occupancy changes, cap their current population
         new_max_occ = get_max_occupancy(group.church_level)
-        new_population = min(new_max_occ, old_population_post_steal)
-        
-        if theft_applied:
-            # Actual gained members after occupancy capping is applied
-            actual_gained = max(0, new_population - old_population)
-
+        new_population = min(new_max_occ, old_population)
         group.population = new_population
 
         progress = GroupStationProgress(
@@ -403,14 +363,8 @@ async def apply_level_upgrade(
             "tier_name": get_church_tier_name(group.church_level),
             "max_occupancy": new_max_occ,
             "bonus_pct": round((await get_group_church_bonus(db, group_id)) * 100),
-            "theft_applied": theft_applied,
-            "stolen_amount": stolen_amount,
-            "actual_gained": actual_gained,
-            "target_name": target_name,
-            "target_old_pop": target_old_pop,
-            "target_new_pop": target_new_pop,
             "min_required": min_pop,
-            "capped": theft_applied and (old_population_post_steal > new_max_occ),
+            "capped": False,
         }
     else:
         # Standard station upgrade with earning bonus and max occupancy cap
@@ -456,30 +410,6 @@ async def get_group_population(db: AsyncSession, group_id: int) -> int:
     if row is None:
         raise ValueError(f"Group id={group_id} not found.")
     return int(row)
-
-
-async def get_eligible_steal_targets_for_upgrade(
-    db: AsyncSession,
-    group_id: int,
-    current_church_level: int,
-) -> list[dict[str, Any]]:
-    """Return all other groups regardless of their church level."""
-    res = await db.execute(
-        select(Group)
-        .where(Group.id != group_id)
-        .order_by(Group.name)
-    )
-    targets = res.scalars().all()
-    return [
-        {
-            "id": t.id,
-            "name": t.name,
-            "population": int(t.population),
-            "church_level": t.church_level,
-            "tier_name": get_church_tier_name(t.church_level),
-        }
-        for t in targets
-    ]
 
 
 async def get_purchased_hint_numbers(
@@ -638,9 +568,8 @@ async def get_group_church_bonus(db: AsyncSession, group_id: int) -> float:
 
 async def get_journey(db: AsyncSession, group_id: int) -> list[dict[str, Any]]:
     """
-    Return ordered progress entries and steal entries for the group, compiled into a single timeline.
+    Return ordered progress entries for the group.
     """
-    # Fetch station progress
     result = await db.execute(
         select(GroupStationProgress)
         .options(
@@ -653,63 +582,16 @@ async def get_journey(db: AsyncSession, group_id: int) -> list[dict[str, Any]]:
     )
     rows = result.scalars().all()
 
-    # Fetch steals committed
-    stealer_res = await db.execute(
-        select(StealRecord)
-        .options(selectinload(StealRecord.target_group))
-        .where(StealRecord.stealer_group_id == group_id)
-    )
-    steals_committed = stealer_res.scalars().all()
-
-    # Fetch steals suffered
-    target_res = await db.execute(
-        select(StealRecord)
-        .options(selectinload(StealRecord.stealer_group))
-        .where(StealRecord.target_group_id == group_id)
-    )
-    steals_suffered = target_res.scalars().all()
-
-    events = []
-
-    # Add station completions
-    for row in rows:
-        events.append({
-            "timestamp": row.completed_at,
+    return [
+        {
             "type": "upgrade",
             "completed_at": row.completed_at.strftime("%Y-%m-%d %H:%M UTC"),
             "station_name": row.station_level.station.name,
             "level_number": row.station_level.level_number,
             "population_after": row.population_after,
-        })
-
-    # Add steals committed
-    for row in steals_committed:
-        events.append({
-            "timestamp": row.created_at,
-            "type": "theft_committed",
-            "completed_at": row.created_at.strftime("%Y-%m-%d %H:%M UTC"),
-            "target_name": row.target_group.name,
-            "amount": row.amount,
-        })
-
-    # Add steals suffered
-    for row in steals_suffered:
-        events.append({
-            "timestamp": row.created_at,
-            "type": "theft_suffered",
-            "completed_at": row.created_at.strftime("%Y-%m-%d %H:%M UTC"),
-            "stealer_name": row.stealer_group.name,
-            "amount": row.amount,
-        })
-
-    # Sort chronologically
-    events.sort(key=lambda e: e["timestamp"])
-
-    # Remove the timestamp object before returning
-    for e in events:
-        e.pop("timestamp", None)
-
-    return events
+        }
+        for row in rows
+    ]
 
 
 async def get_leaderboard(db: AsyncSession) -> list[dict[str, Any]]:
@@ -724,10 +606,26 @@ async def get_leaderboard(db: AsyncSession) -> list[dict[str, Any]]:
     ]
 
 
+def _group_sort_key(group: Group) -> tuple[int, int, str]:
+    """Sort numbered groups naturally (Group 1 < Group 2 < … < Group 12), then alphabetically."""
+    parts = group.name.rsplit(" ", 1)
+    if parts[-1].isdigit():
+        return (0, int(parts[-1]), group.name.lower())
+    return (1, 0, group.name.lower())
+
+
 async def list_groups(db: AsyncSession) -> list[dict[str, Any]]:
-    result = await db.execute(select(Group).order_by(Group.name))
-    groups = result.scalars().all()
-    return [{"id": g.id, "name": g.name, "population": g.population} for g in groups]
+    result = await db.execute(select(Group))
+    groups = sorted(result.scalars().all(), key=_group_sort_key)
+    return [
+        {
+            "id": g.id,
+            "name": g.name,
+            "population": g.population,
+            "church_level": g.church_level,
+        }
+        for g in groups
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -793,7 +691,7 @@ async def check_and_broadcast_upgrade_eligibility(
             f"🎉 Great news, <b>{group.name}</b>!\n"
             f"Your congregation has reached <b>{int(new_pop):,}</b> members, passing the threshold of <b>{threshold:,}</b>!\n\n"
             f"You are now eligible to upgrade to a <b>{tier_name}</b> (Level {next_level})! 🏛️\n"
-            f"Head over to the physical station to upgrade! Hints are available in the <b>🔑 Admin Section</b>."
+            f"Head over to the Church Upgrade station and have your leader scan the Level {next_level} QR code to take the upgrade quiz!"
         )
 
         bot = Bot(

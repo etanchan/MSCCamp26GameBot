@@ -2,40 +2,43 @@
 routers/admin.py – FastAPI HTTP routes for the admin interface.
 
 Endpoints:
-  GET  /admin/leaderboard        – live leaderboard (HTML or JSON)
-  GET  /admin/groups             – list groups
-  POST /admin/groups             – create a group
-  GET  /admin/groups/{id}        – group detail + history
-  POST /admin/groups/{id}/upgrade – manually apply an upgrade (admin override)
-  GET  /admin/stations           – list stations + levels
-  POST /admin/stations           – create a station
-  POST /admin/stations/{id}/levels – add a level to a station
-
-  --- Ice Breaker pre-game ---
-  GET  /admin/icebreaker/mode                    – get current game mode
-  POST /admin/icebreaker/mode                    – set game mode manually
-  GET  /admin/icebreaker/games                   – list all games + results
-  POST /admin/icebreaker/games                   – register a new game
-  POST /admin/icebreaker/games/{id}/results      – record/overwrite results
-  DELETE /admin/icebreaker/games/{id}/results    – clear results for a game
-  GET  /admin/icebreaker/standings               – preview standings + bonuses
-  POST /admin/icebreaker/finalize                – apply bonuses + switch to nightgame
+  GET   /admin/leaderboard             – live leaderboard
+  GET   /admin/groups                  – list groups
+  POST  /admin/groups                  – create a group
+  GET   /admin/groups/{id}             – group detail + history
+  PATCH /admin/groups/{id}             – update a group's population/church_level/name (X-Admin-Key)
+  POST  /admin/groups/{id}/upgrade     – manually apply an upgrade (admin override)
+  POST  /admin/initial-state           – batch set initial group state & optionally reset progress (X-Admin-Key)
+  POST  /admin/reseed                  – wipe DB and reseed from scratch (X-Admin-Key)
+  GET   /admin/stations                – list stations + levels
+  POST  /admin/stations                – create a station
+  POST  /admin/stations/{id}/levels    – add a level to a station
 """
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime
+import math
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.config import settings
 from app.database import get_session, AsyncSessionLocal
-from app.models import Group, Station, StationLevel
+from app.models import (
+    GlobalState,
+    Group,
+    GroupHintPurchase,
+    GroupQuizState,
+    GroupStationProgress,
+    GroupUpgradeQuizState,
+    Station,
+    StationLevel,
+)
 from app.services import game_logic
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -67,6 +70,24 @@ async def _require_admin_key(
 class GroupCreate(BaseModel):
     name: str
     population: float = 10.0
+
+
+class GroupUpdate(BaseModel):
+    population: float | None = None
+    church_level: int | None = None
+    name: str | None = None
+
+
+class GroupInitialState(BaseModel):
+    group_id: int
+    population: float | None = None
+    church_level: int | None = None
+    name: str | None = None
+
+
+class InitialStateRequest(BaseModel):
+    groups: list[GroupInitialState] = []
+    reset_progress: bool = False
 
 
 class StationCreate(BaseModel):
@@ -128,7 +149,9 @@ async def list_groups(db: AsyncSession = Depends(get_session)) -> list[dict]:
 
 @router.post("/groups", status_code=201)
 async def create_group(
-    body: GroupCreate, db: AsyncSession = Depends(get_session)
+    body: GroupCreate,
+    db: AsyncSession = Depends(get_session),
+    _: None = Depends(_require_admin_key),
 ) -> dict:
     group = Group(name=body.name, population=body.population)
     db.add(group)
@@ -160,14 +183,164 @@ async def get_group(
         "id": group.id,
         "name": group.name,
         "population": group.population,
+        "church_level": group.church_level,
         "created_at": group.created_at.isoformat(),
         "history": journey,
     }
 
 
+def _validate_group_fields(
+    population: float | None,
+    church_level: int | None,
+    name: str | None,
+) -> str | None:
+    """Validate optional group update fields and return stripped name if given."""
+    if population is not None and (not math.isfinite(population) or population < 0):
+        raise HTTPException(status_code=400, detail="Population must be a finite non-negative number.")
+    if church_level is not None and church_level not in (0, 1, 2, 3):
+        raise HTTPException(status_code=400, detail="church_level must be 0, 1, 2, or 3.")
+    if name is not None:
+        stripped = name.strip()
+        if not stripped:
+            raise HTTPException(status_code=400, detail="Group name cannot be empty.")
+        if len(stripped) > 100:
+            raise HTTPException(status_code=400, detail="Group name must be at most 100 characters.")
+        return stripped
+    return None
+
+
+@router.patch("/groups/{group_id}")
+async def update_group(
+    group_id: int,
+    body: GroupUpdate,
+    db: AsyncSession = Depends(get_session),
+    _: None = Depends(_require_admin_key),
+) -> dict:
+    """Update a single group's population, church_level, or name without broadcasts."""
+    group = (await db.execute(select(Group).where(Group.id == group_id))).scalar_one_or_none()
+    if group is None:
+        raise HTTPException(status_code=404, detail="Group not found")
+
+    cleaned_name = _validate_group_fields(body.population, body.church_level, body.name)
+    if cleaned_name is not None:
+        conflict = (
+            await db.execute(select(Group).where(Group.name == cleaned_name, Group.id != group_id))
+        ).scalar_one_or_none()
+        if conflict is not None:
+            raise HTTPException(status_code=400, detail=f"Group name '{cleaned_name}' is already in use.")
+        group.name = cleaned_name
+
+    if body.population is not None:
+        group.population = float(body.population)
+    if body.church_level is not None:
+        group.church_level = body.church_level
+
+    await db.commit()
+    return {
+        "id": group.id,
+        "name": group.name,
+        "population": group.population,
+        "church_level": group.church_level,
+    }
+
+
+@router.post("/initial-state")
+async def set_initial_state(
+    body: InitialStateRequest,
+    db: AsyncSession = Depends(get_session),
+    _: None = Depends(_require_admin_key),
+) -> dict:
+    """Batch-update initial group state and optionally reset game progress."""
+    seen_ids: set[int] = set()
+    for item in body.groups:
+        if item.group_id in seen_ids:
+            raise HTTPException(status_code=400, detail=f"Duplicate group_id in request: {item.group_id}")
+        seen_ids.add(item.group_id)
+
+    all_groups_list = (await db.execute(select(Group))).scalars().all()
+    all_groups = {g.id: g for g in all_groups_list}
+
+    cleaned_items: list[tuple[Group, float | None, int | None, str | None]] = []
+    final_names = {gid: g.name for gid, g in all_groups.items()}
+
+    for item in body.groups:
+        group = all_groups.get(item.group_id)
+        if group is None:
+            raise HTTPException(status_code=404, detail=f"Group id={item.group_id} not found")
+        cleaned_name = _validate_group_fields(item.population, item.church_level, item.name)
+        if cleaned_name is not None:
+            final_names[item.group_id] = cleaned_name
+        cleaned_items.append((group, item.population, item.church_level, cleaned_name))
+
+    if len(set(final_names.values())) != len(final_names):
+        raise HTTPException(status_code=400, detail="Duplicate group names are not allowed.")
+
+    if body.reset_progress:
+        for model in (
+            GroupStationProgress,
+            GroupHintPurchase,
+            GroupQuizState,
+            GroupUpgradeQuizState,
+        ):
+            await db.execute(delete(model))
+
+        reset_flags = [
+            ("super_pastor_active", False, None, None),
+            ("super_pastor_claimed_by", None, None, None),
+            ("super_pastor_claim_count", None, 0, None),
+            ("super_pastor_claims", None, None, ""),
+            ("infestation_active", False, None, None),
+            ("corruption_active", False, None, None),
+        ]
+        existing_flags = {
+            row.key: row
+            for row in (
+                await db.execute(
+                    select(GlobalState).where(GlobalState.key.in_([k for k, _, _, _ in reset_flags]))
+                )
+            ).scalars().all()
+        }
+        for key, val_bool, val_int, val_str in reset_flags:
+            row = existing_flags.get(key)
+            if row is None:
+                db.add(GlobalState(key=key, value_bool=val_bool, value_int=val_int, value_str=val_str))
+            else:
+                row.value_bool = val_bool
+                row.value_int = val_int
+                row.value_str = val_str
+
+    # Apply renames via temporary placeholders first so swaps never violate UNIQUE
+    pending_renames: list[tuple[Group, str]] = []
+    for group, population, church_level, cleaned_name in cleaned_items:
+        if population is not None:
+            group.population = float(population)
+        if church_level is not None:
+            group.church_level = church_level
+        if cleaned_name is not None and cleaned_name != group.name:
+            pending_renames.append((group, cleaned_name))
+
+    if pending_renames:
+        for group, _ in pending_renames:
+            group.name = f"__tmp_rename_{group.id}_{id(group)}__"
+        await db.flush()
+        for group, final_name in pending_renames:
+            group.name = final_name
+
+    await db.commit()
+    return {
+        "status": "ok",
+        "reset_progress": body.reset_progress,
+        "updated_count": len(cleaned_items),
+        "groups": await game_logic.list_groups(db),
+    }
+
+
 @router.post("/groups/{group_id}/upgrade")
 async def admin_upgrade(
-    group_id: int, body: UpgradeRequest, db: AsyncSession = Depends(get_session)
+    group_id: int,
+    body: UpgradeRequest,
+    db: AsyncSession = Depends(get_session),
+    _: None = Depends(_require_admin_key),
 ) -> dict:
     try:
         # Fetch group name before upgrade just in case
@@ -195,9 +368,6 @@ async def admin_upgrade(
         if event_type == "church_upgrade":
             details.update({
                 "tier_name": result.get("tier_name"),
-                "theft_applied": result.get("theft_applied"),
-                "stolen_amount": result.get("stolen_amount"),
-                "target_name": result.get("target_name"),
             })
         asyncio.create_task(trigger_event_broadcast(event_type, details))
 
@@ -239,7 +409,9 @@ async def list_stations(db: AsyncSession = Depends(get_session)) -> list[dict]:
 
 @router.post("/stations", status_code=201)
 async def create_station(
-    body: StationCreate, db: AsyncSession = Depends(get_session)
+    body: StationCreate,
+    db: AsyncSession = Depends(get_session),
+    _: None = Depends(_require_admin_key),
 ) -> dict:
     station = Station(name=body.name, sort_order=body.sort_order)
     db.add(station)
@@ -252,6 +424,7 @@ async def add_level(
     station_id: int,
     body: StationLevelCreate,
     db: AsyncSession = Depends(get_session),
+    _: None = Depends(_require_admin_key),
 ) -> dict:
     result = await db.execute(select(Station).where(Station.id == station_id))
     station = result.scalar_one_or_none()
@@ -654,130 +827,3 @@ async def corruption_event_status(
         })
 
     return {"active": active, "groups_progress": groups_progress}
-
-
-# ---------------------------------------------------------------------------
-# Ice Breaker pre-game
-# ---------------------------------------------------------------------------
-
-class GameModeSet(BaseModel):
-    mode: str  # "icebreaker" or "nightgame"
-
-
-class IceBreakerGameCreate(BaseModel):
-    name: str
-    scoring_type: str = "ranking"  # "ranking", "single", "points"
-
-
-class IceBreakerResultsSubmit(BaseModel):
-    placements: list[int] | None = None
-    scores: dict[int, int] | None = None
-
-
-@router.get("/icebreaker/mode")
-async def get_icebreaker_mode(
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> dict:
-    """Return the current game mode ('icebreaker' or 'nightgame')."""
-    from app.services import icebreaker
-    mode = await icebreaker.get_game_mode(db)
-    return {"game_mode": mode}
-
-
-@router.post("/icebreaker/mode")
-async def set_icebreaker_mode(
-    body: GameModeSet,
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> dict:
-    """Manually override the game mode."""
-    from app.services import icebreaker
-    if body.mode not in ("icebreaker", "nightgame"):
-        raise HTTPException(status_code=400, detail="mode must be 'icebreaker' or 'nightgame'.")
-    await icebreaker.set_game_mode(db, body.mode)
-    return {"game_mode": body.mode}
-
-
-@router.get("/icebreaker/games")
-async def list_icebreaker_games(
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> list[dict]:
-    """List all registered ice breaker games and their results."""
-    from app.services import icebreaker
-    return await icebreaker.get_all_games(db)
-
-
-@router.post("/icebreaker/games", status_code=201)
-async def create_icebreaker_game(
-    body: IceBreakerGameCreate,
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> dict:
-    """Register a new ice breaker mini-game."""
-    from app.services import icebreaker
-    try:
-        return await icebreaker.register_game(db, body.name, body.scoring_type)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.post("/icebreaker/games/{game_id}/results")
-async def submit_icebreaker_results(
-    game_id: int,
-    body: IceBreakerResultsSubmit,
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> dict:
-    """Record (or overwrite) results for a game."""
-    from app.services import icebreaker
-    try:
-        return await icebreaker.record_results(
-            db, game_id, placements=body.placements, scores=body.scores
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.delete("/icebreaker/games/{game_id}/results")
-async def clear_icebreaker_results(
-    game_id: int,
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> dict:
-    """Clear all results for a game so they can be re-entered."""
-    from app.services import icebreaker
-    try:
-        return await icebreaker.delete_game_results(db, game_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-
-
-@router.get("/icebreaker/standings")
-async def get_icebreaker_standings(
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> list[dict]:
-    """Preview the current overall standings and starting-pop bonuses."""
-    from app.services import icebreaker
-    return await icebreaker.get_standings(db)
-
-
-@router.post("/icebreaker/finalize")
-async def finalize_icebreaker(
-    db: AsyncSession = Depends(get_session),
-    _: None = Depends(_require_admin_key),
-) -> dict:
-    """Apply ice breaker population bonuses to all groups and switch to nightgame mode.
-
-    This is idempotent — calling it a second time resets populations to the
-    same values again (useful for corrections).
-    """
-    from app.services import icebreaker
-    standings = await icebreaker.apply_bonuses(db)
-    return {
-        "status": "ok",
-        "message": "Ice breaker bonuses applied. Game mode switched to nightgame.",
-        "standings": standings,
-    }
